@@ -2,7 +2,7 @@
 
 모든 외부 에셋은 **CC0(퍼블릭 도메인)** 이라 출처 표기 의무는 없지만, 포트폴리오 투명성을 위해 기록한다.
 
-| 파일 | 용도 | 출처 | 라이선스 |
+| 파일 | 용도 | 출처 | 라이선스 | 
 |---|---|---|---|
 | `models/arena/character-soldier.glb` | 플레이어 (idle·sprint·die 애니메이션) | Kenney — Starter Kit Basic Scene (Mini Arena) | CC0 |
 | `models/arena/column.glb`, `column-damaged.glb`, `statue.glb`, `tree.glb` | 장애물 4종 | Kenney — Mini Arena | CC0 |
