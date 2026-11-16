@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Survival 3D — 탑다운 웹 서바이벌</title>
+    <meta name="description" content="Three.js로 만든 탑다운 3D 웹 서바이벌 게임" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚔</text></svg>" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="game" aria-label="게임 화면"></canvas>
+
+    <!-- 로딩 -->
+    <div id="loading" class="loading" role="status">
+      <div class="loading-title">SURVIVAL 3D</div>
+      <div class="bar"><div id="loading-fill"></div></div>
+      <div id="loading-text">에셋 불러오는 중…</div>
+    </div>
+
+    <!-- HUD (F-12): pointer-events 없음, 가장자리에만 배치 -->
+    <div id="hud" class="hud" hidden>
+      <div class="xpbar" aria-hidden="true"><div id="hud-xp"></div><span id="hud-level">Lv 1</span></div>
+      <div class="hud-left">
+        <div class="hpbar" role="meter" aria-label="체력" id="hud-hp-meter"><div id="hud-hp"></div><span id="hud-hp-text">100 / 100</span></div>
+        <div id="hud-weapons" class="hud-weapons"></div>
+      </div>
+      <div class="hud-center"><div id="hud-time" class="hud-time">0:00</div></div>
+      <div class="hud-right">
+        <div class="hud-stat"><span class="k">처치</span><span id="hud-kills">0</span></div>
+        <div class="mission">
+          <div id="hud-mission-name" class="mission-name"></div>
+          <div class="mission-bar"><div id="hud-mission"></div></div>
+          <div id="hud-mission-text" class="mission-text"></div>
+        </div>
+      </div>
+      <div id="hud-boss" class="bossbar" hidden><span>MECHA GOLEM</span><div class="bossbar-track"><div id="hud-boss-fill"></div></div></div>
+      <div id="hurt-vignette" class="vignette"></div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <!-- 시작 화면 -->
+    <section id="screen-start" class="screen" hidden aria-labelledby="title">
+      <div class="panel panel-wide">
+        <h1 id="title" class="logo">SURVIVAL<span>3D</span></h1>
+        <p class="sub">몰려오는 적을 자동 공격으로 처치하며 버티고, 젬을 모아 성장하세요.</p>
+        <h2 class="label">스테이지 선택</h2>
+        <div class="stages" id="stage-list"></div>
+        <div class="row">
+          <button data-action="settings">설정</button>
+          <button data-action="records">최고 기록</button>
+          <button data-action="help">조작법</button>
+        </div>
+        <p class="hint">←↑→↓ 로 이동, Enter 로 선택 · 키보드만으로 모든 메뉴 조작 가능</p>
+      </div>
+    </section>
+
+    <!-- 조작법 -->
+    <section id="screen-help" class="screen" hidden aria-labelledby="help-title">
+      <div class="panel">
+        <h2 id="help-title">조작법</h2>
+        <dl class="help">
+          <dt id="help-move">WASD / 방향키</dt><dd>이동 (공격은 자동)</dd>
+          <dt id="help-pause">Esc / P</dt><dd>일시정지</dd>
+          <dt>1 · 2 · 3</dt><dd>레벨업 카드 선택 (마우스 클릭도 가능)</dd>
+          <dt>F3 또는 `</dt><dd>성능 디버그 패널</dd>
+        </dl>
+        <ul class="legend">
+          <li><i class="sw gem"></i>경험치 젬 — 획득 범위 안이면 끌려옵니다</li>
+          <li><i class="sw heal"></i>회복 (HP +30)</li>
+          <li><i class="sw magnet"></i>자석 — 맵의 모든 젬 흡수</li>
+          <li><i class="sw hazard"></i>빗금 지대 — 밟으면 피해</li>
+          <li><i class="sw tele"></i>보스 바닥 경고 — 곧 공격이 옵니다</li>
+        </ul>
+        <div class="row"><button data-action="back">돌아가기</button></div>
+      </div>
+    </section>
+
+    <!-- 일시정지 -->
+    <section id="screen-pause" class="screen" hidden aria-labelledby="pause-title">
+      <div class="panel">
+        <h2 id="pause-title">일시정지</h2>
+        <div id="pause-build" class="build"></div>
+        <div class="col">
+          <button data-action="resume">계속하기</button>
+          <button data-action="settings">설정</button>
+          <button data-action="restart">다시 시작</button>
+          <button data-action="menu">메인으로</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 레벨업 (F-08) -->
+    <section id="screen-levelup" class="screen screen-levelup" hidden aria-labelledby="lv-title">
+      <div class="panel panel-wide">
+        <h2 id="lv-title">레벨 업! <small>카드 1장을 고르세요 (1·2·3 키 또는 클릭)</small></h2>
+        <div id="cards" class="cards"></div>
+      </div>
+    </section>
+
+    <!-- 결과 (F-13, F-14) -->
+    <section id="screen-result" class="screen" hidden aria-labelledby="result-title">
+      <div class="panel panel-wide">
+        <h2 id="result-title">게임 오버</h2>
+        <p id="result-sub" class="sub"></p>
+        <div id="result-kpis" class="kpis"></div>
+        <div class="charts">
+          <figure><figcaption>무기별 피해량</figcaption><div id="chart-damage"></div></figure>
+          <figure><figcaption>시간대별 처치 수 (10초 단위)</figcaption><div id="chart-kills"></div></figure>
+        </div>
+        <p id="result-record" class="record"></p>
+        <div class="row">
+          <button data-action="restart">다시 하기</button>
+          <button data-action="menu">메인으로</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 설정 (F-15) -->
+    <section id="screen-settings" class="screen" hidden aria-labelledby="settings-title">
+      <div class="panel panel-wide">
+        <h2 id="settings-title">설정 · 접근성</h2>
+        <div class="settings">
+          <div class="group">
+            <h3>화면</h3>
+            <label class="toggle"><input type="checkbox" id="set-colorblind" /> 색약 모드 팔레트</label>
+            <label class="toggle"><input type="checkbox" id="set-shake" /> 화면 흔들림</label>
+            <label class="toggle"><input type="checkbox" id="set-damagefx" /> 피격 시 화면 붉은 효과</label>
+          </div>
+          <div class="group">
+            <h3>사운드</h3>
+            <label class="slider">전체 <input type="range" id="set-master" min="0" max="1" step="0.05" /></label>
+            <label class="slider">효과음 <input type="range" id="set-sfx" min="0" max="1" step="0.05" /></label>
+            <label class="slider">배경음 <input type="range" id="set-bgm" min="0" max="1" step="0.05" /></label>
+            <label class="toggle"><input type="checkbox" id="set-mute" /> 음소거</label>
+          </div>
+          <div class="group">
+            <h3>키 설정 <small>버튼을 누른 뒤 새 키 입력</small></h3>
+            <div id="keymap" class="keymap"></div>
+            <button data-action="reset-keys" class="small">기본값으로</button>
+          </div>
+        </div>
+        <div class="row"><button data-action="back">저장하고 돌아가기</button></div>
+      </div>
+    </section>
+
+    <!-- 최고 기록 (F-17) -->
+    <section id="screen-records" class="screen" hidden aria-labelledby="records-title">
+      <div class="panel">
+        <h2 id="records-title">최고 기록</h2>
+        <div id="records" class="records"></div>
+        <div class="row"><button data-action="back">돌아가기</button></div>
+      </div>
+    </section>
+
+    <!-- 디버그 성능 패널 (F-19) -->
+    <aside id="debug" class="debug" hidden aria-label="성능 패널">
+      <div class="debug-head">PERF <span id="dbg-mode"></span></div>
+      <pre id="dbg-stats"></pre>
+      <div class="debug-actions">
+        <button id="dbg-bench" class="small">300마리 벤치마크 (10초)</button>
+        <button id="dbg-switch" class="small"></button>
+      </div>
+      <table id="dbg-table" class="debug-table"></table>
+    </aside>
+
+    <!-- 모바일 가상 조이스틱 (F-21) -->
+    <div id="joystick" class="joystick" hidden><div class="knob"></div></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
