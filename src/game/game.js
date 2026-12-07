@@ -1,6 +1,6 @@
-// 게임 본체 — 씬·시스템 조립, 상태 관리, 스폰, 미션, 통계
+// 게임 본체 — 씬·시스템 조립, 상태 관리, 라운드 진행, 스폰, 점수, 통계
 import * as THREE from 'three';
-import { WORLD, ENEMIES, BOSS, DROPS, MISSIONS, PASSIVES, targetEnemyCount, enemyMix, hpScaleAt, xpToNext } from '../config/balance.js';
+import { WORLD, ENEMIES, DROPS, PASSIVES, ROUND, SCORE, roundConfig, hpScale, xpToNext } from '../config/balance.js';
 import { PALETTES } from './palette.js';
 import { World } from './world.js';
 import { Player } from './player.js';
@@ -43,7 +43,8 @@ export class Game {
     this.player = new Player(this.scene, assets);
     this.enemies = new Enemies(this.scene, assets, this.palette, optimized);
     this.bolts = new Projectiles(this.scene, 160, this.palette.bolt, 0.16, 2.6);
-    this.bossBullets = new Projectiles(this.scene, 200, this.palette.bossBullet, 0.3, 1);
+    this.bossBullets = new Projectiles(this.scene, 260, this.palette.bossBullet, 0.3, 1);
+    this.enemyBullets = new Projectiles(this.scene, 120, this.palette.enemyBullet, 0.22, 1);
     this.particles = new Particles(this.scene, assets.sprites.particle);
     this.pickups = new Pickups(this.scene, this.palette);
     this.weapons = new Weapons(this);
@@ -51,7 +52,7 @@ export class Game {
 
     this.resize();
     window.addEventListener('resize', () => this.resize());
-    this.mission = MISSIONS.survive;
+    this.runSeed = 1;
     this.reset();
   }
 
@@ -82,10 +83,16 @@ export class Game {
     this.boss.setPalette(this.palette);
     this.bolts.setColor(this.palette.bolt);
     this.bossBullets.setColor(this.palette.bossBullet);
+    this.enemyBullets.setColor(this.palette.enemyBullet);
   }
 
   reset() {
     this.time = 0;
+    this.round = 1;
+    this.roundTime = 0;
+    this.roundHits = 0;
+    this.score = 0;
+    this.roundLog = [];
     this.kills = 0;
     this.level = 1;
     this.xp = 0;
@@ -100,21 +107,43 @@ export class Game {
     this.stats = {
       damage: { bolt: 0, orb: 0, nova: 0 },
       killsByBucket: [], // 10초 단위
-      killsByType: { grunt: 0, bat: 0, brute: 0 },
+      killsByType: { grunt: 0, bat: 0, brute: 0, spitter: 0 },
       damageTaken: 0,
+      damageBy: {},
       peakEnemies: 0,
     };
     this.player.reset();
     this.enemies.reset();
     this.bolts.reset();
     this.bossBullets.reset();
+    this.enemyBullets.reset();
     this.particles.reset();
     this.pickups.reset();
     this.weapons.reset();
     this.boss.reset();
-    this.camTarget.set(0, 0, 0);
+    this._enterRound(1);
     this.invincible = false;
     this.benchmark = null;
+  }
+
+  /** 라운드 배치·위치 초기화 (적·탄·아이템은 비운다) */
+  _enterRound(r) {
+    this.round = r;
+    this.cfg = roundConfig(r);
+    this.roundTime = 0;
+    this.roundHits = 0;
+    this.bossKilled = false;
+    this.spawnAcc = 0;
+    this.enemies.reset();
+    this.bolts.reset();
+    this.bossBullets.reset();
+    this.enemyBullets.reset();
+    this.boss.reset();
+    const { start } = this.world.layout(r, this.runSeed);
+    this.player.pos.x = start.x;
+    this.player.pos.z = start.z;
+    this.player.sync();
+    this.camTarget.set(start.x, 0, start.z);
   }
 
   recalcMods() {
@@ -128,8 +157,8 @@ export class Game {
     this.player.pickupRange = 2.6 * (1 + 0.25 * (p.reach || 0));
   }
 
-  start(missionId) {
-    this.mission = MISSIONS[missionId] || MISSIONS.survive;
+  start() {
+    this.runSeed = (Math.random() * 1e6) | 0;
     this.reset();
     this.state = 'playing';
     this.audio.startBgm();
@@ -164,28 +193,50 @@ export class Game {
   update(dt) {
     if (this.state !== 'playing') return;
     this.time += dt;
+    this.roundTime += dt;
     const t = this.time;
 
     this.player.update(dt, this.input, this.world);
     this._spawn(dt);
-    this.enemies.update(dt, t, this.player, this.world, (i) => this.damagePlayer(this.enemies.dmg[i]));
+    this.enemies.update(dt, t, this.player, this.world, (i) => this.damagePlayer(this.enemies.dmg[i], 'contact'), {
+      bruteDash: this.cfg.bruteDash,
+      onShoot: (i, dx, dz) => {
+        const sp = ENEMIES.spitter;
+        this.enemyBullets.fire(this.enemies.x[i], this.enemies.z[i], dx, dz, sp.bulletSpeed, sp.bulletDamage, 3.5);
+      },
+    });
     this.stats.peakEnemies = Math.max(this.stats.peakEnemies, this.enemies.count);
 
-    if (!this.boss.spawned && t >= BOSS.spawnAt) {
-      this.boss.spawn(this.player.pos.x, this.player.pos.z);
-      this.emit('toast', '⚠ 보스 등장! 바닥 경고 표시를 피하세요');
-      this.shake(0.4);
+    // 보스 제단 도착 → 보스 등장. 너무 오래 걸리면 보스가 플레이어 쪽으로 온다 (검토 의견 3·4)
+    if (!this.boss.spawned && !this.benchmark) {
+      const g = this.world.goal;
+      const reached = Math.hypot(this.player.pos.x - g.x, this.player.pos.z - g.z) < ROUND.altarRadius;
+      if (reached || this.roundTime >= ROUND.bossForceAt) {
+        let bx = g.x, bz = g.z;
+        if (!reached) {
+          const a = Math.atan2(g.x - this.player.pos.x, g.z - this.player.pos.z);
+          bx = this.player.pos.x + Math.sin(a) * 14;
+          bz = this.player.pos.z + Math.cos(a) * 14;
+        }
+        this.world.setAltarActive(false);
+        this.boss.spawn(bx, bz, this.cfg.boss);
+        this.bossSpawnTime = this.roundTime;
+        this.emit('toast', reached ? `⚠ ROUND ${this.round} 보스 등장! 바닥 경고 표시를 피하세요` : '⚠ 보스가 직접 찾아왔습니다!');
+        this.shake(0.4);
+      }
     }
     this.boss.update(dt);
     this.weapons.update(dt);
 
     this.bolts.update(dt, this.world, (x0, z0, x1, z1, b) => this._boltHit(x0, z0, x1, z1, b));
-    this.bossBullets.update(dt, this.world, (x0, z0, x1, z1) => {
-      const p = this.player;
-      if (p.dead || segDist2(x0, z0, x1, z1, p.pos.x, p.pos.z) >= (p.radius + 0.3) ** 2) return -1;
-      this.damagePlayer(BOSS.bulletDamage);
-      return 1;
-    });
+    for (const pool of [this.bossBullets, this.enemyBullets]) {
+      pool.update(dt, this.world, (x0, z0, x1, z1, b) => {
+        const p = this.player;
+        if (p.dead || segDist2(x0, z0, x1, z1, p.pos.x, p.pos.z) >= (p.radius + 0.3) ** 2) return -1;
+        this.damagePlayer(pool.damage[b], pool === this.bossBullets ? 'bossBullet' : 'enemyBullet');
+        return 1;
+      });
+    }
 
     this.pickups.update(dt, this.player, (kind, value) => this._collect(kind, value));
 
@@ -194,7 +245,7 @@ export class Game {
       this.hazardCd -= dt;
       if (this.hazardCd <= 0) {
         this.hazardCd = 0.25;
-        this.damagePlayer(WORLD.hazardDps * 0.8);
+        this.damagePlayer(WORLD.hazardDps * 0.8, 'hazard');
       }
     } else {
       this.hazardCd = 0;
@@ -206,11 +257,15 @@ export class Game {
     if (this.player.dead && this.state === 'playing') {
       this.state = 'over';
       this.audio.stopBgm();
-      this.emit('gameover', this.summary(false));
+      this.emit('gameover', this.summary());
       this.emit('state', this.state);
       return;
     }
-    this._checkMission();
+    // 보스 쓰러짐 연출이 끝나면 라운드 클리어
+    if (this.bossKilled && !this.boss.active && this.state === 'playing') {
+      this._roundClear();
+      return;
+    }
     if (this.pendingLevels > 0 && this.state === 'playing') this._openLevelUp();
   }
 
@@ -218,22 +273,31 @@ export class Game {
     if (this.benchmark) {
       // 벤치마크: 목표 개체 수를 즉시 유지
       const need = this.benchmark.count - this.enemies.count;
-      for (let k = 0; k < need; k++) this._spawnOne(this.benchmark.mixT);
+      for (let k = 0; k < need; k++) this._spawnOne(roundConfig(5), 60);
       return;
     }
-    const target = targetEnemyCount(this.time);
+    const c = this.cfg;
+    // 보스전 중에는 잡몹 압박을 조금 줄인다
+    const bossOn = this.boss.active ? 0.6 : 1;
+    const target = Math.min(c.enemyCap, c.enemyBase + c.enemyGrow * this.roundTime) * bossOn;
     const missing = target - this.enemies.count;
     if (missing <= 0) return;
     this.spawnAcc += dt * Math.max(8, missing * 1.5);
     let n = Math.min(Math.floor(this.spawnAcc), 8);
     this.spawnAcc -= n;
-    while (n-- > 0) this._spawnOne(this.time);
+    while (n-- > 0) this._spawnOne(c, this.roundTime);
   }
 
-  _spawnOne(t) {
-    const mix = enemyMix(t);
+  _pickType(mix) {
     const r = Math.random();
-    const type = r < mix.grunt ? 'grunt' : r < mix.grunt + mix.bat ? 'bat' : 'brute';
+    if (r < mix.bat) return 'bat';
+    if (r < mix.bat + mix.brute) return 'brute';
+    if (r < mix.bat + mix.brute + mix.spitter) return 'spitter';
+    return 'grunt';
+  }
+
+  _spawnOne(cfg, tRound) {
+    const type = this._pickType(cfg.mix);
     const p = this.player.pos;
     for (let tries = 0; tries < 8; tries++) {
       const a = Math.random() * Math.PI * 2;
@@ -245,8 +309,19 @@ export class Game {
       z = Math.max(-lim, Math.min(lim, z));
       if (Math.hypot(x - p.x, z - p.z) < 18) continue;
       if (this.world.blocked(x, z, ENEMIES[type].radius)) continue;
-      this.enemies.spawn(type, x, z, hpScaleAt(t));
+      this.enemies.spawn(type, x, z, cfg.hpScale * (1 + tRound / 200), cfg.speedScale);
       return;
+    }
+  }
+
+  /** 보스 소환 패턴: (x,z) 둘레에 졸개 n마리 */
+  summonRing(x, z, n) {
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const ex = x + Math.sin(a) * 4, ez = z + Math.cos(a) * 4;
+      if (this.world.blocked(ex, ez, 0.5)) continue;
+      this.enemies.spawn(k % 2 ? 'bat' : 'grunt', ex, ez, hpScale(this.round, this.roundTime), this.cfg.speedScale);
+      this.particles.burst(ex, 0.5, ez, this.palette.telegraph, 6, 3, 0.8);
     }
   }
 
@@ -307,6 +382,7 @@ export class Game {
       e.kill(i);
       this.kills++;
       this.stats.killsByType[type]++;
+      this.score += SCORE.kill[type] || 10;
       const bucket = Math.floor(this.time / 10);
       while (this.stats.killsByBucket.length <= bucket) this.stats.killsByBucket.push(0);
       this.stats.killsByBucket[bucket]++;
@@ -328,20 +404,25 @@ export class Game {
     if (died) {
       this.bossKilled = true;
       this.kills++;
+      this.bossKillTime = this.roundTime;
       this.particles.burst(this.boss.pos.x, 2, this.boss.pos.z, this.palette.nova, 60, 9, 1.4, 1.1);
       this.audio.play('boom', { volume: 1, rate: 0.6 });
       this.shake(0.8);
       for (let k = 0; k < 12; k++) this.pickups.dropGem(this.boss.pos.x + Math.random() * 3 - 1.5, this.boss.pos.z + Math.random() * 3 - 1.5, 12);
       this.pickups.drop(this.boss.pos.x, this.boss.pos.z, KIND.HEAL);
-      this.emit('toast', '보스 처치!');
+      // 보상: 맵의 젬을 모두 끌어온다 (다음 라운드 시작 때 레벨업이 몰리지 않게)
+      this.pickups.magnetAll();
+      this.emit('toast', `ROUND ${this.round} 보스 처치!`);
     }
   }
 
-  damagePlayer(n) {
+  damagePlayer(n, src = 'other') {
     if (this.invincible) return false;
     const ok = this.player.hurt(n);
     if (ok) {
+      this.roundHits++;
       this.stats.damageTaken += n;
+      this.stats.damageBy[src] = (this.stats.damageBy[src] || 0) + n;
       this.audio.play('hurt', { volume: 0.6 });
       this.shake(0.25);
       this.particles.burst(this.player.pos.x, 1, this.player.pos.z, 0xff4444, 6, 3, 0.7);
@@ -388,34 +469,55 @@ export class Game {
     this.emit('state', this.state);
   }
 
-  missionProgress() {
-    switch (this.mission.id) {
-      case 'survive': return { value: Math.min(this.time, 300), target: 300, label: `${fmtTime(Math.min(this.time, 300))} / 5:00` };
-      case 'collect': return { value: Math.min(this.gemsCollected, 100), target: 100, label: `젬 ${Math.min(this.gemsCollected, 100)} / 100` };
-      case 'boss': {
-        const label = this.bossKilled ? '보스 처치 완료' : this.boss.spawned ? `보스 HP ${Math.ceil((this.boss.hp / this.boss.maxHp) * 100)}%` : `보스 등장까지 ${fmtTime(Math.max(0, BOSS.spawnAt - this.time))}`;
-        return { value: this.bossKilled ? 1 : 0, target: 1, label };
-      }
+  /** 현재 목표: 제단(이동) → 보스(처치). 미니맵·방향 화살표·HUD가 쓴다. */
+  objective() {
+    if (this.boss.active && !this.boss.dead) {
+      return { kind: 'boss', x: this.boss.pos.x, z: this.boss.pos.z, label: `보스 처치 · HP ${Math.ceil((this.boss.hp / this.boss.maxHp) * 100)}%`, progress: 1 - this.boss.hp / this.boss.maxHp };
     }
-    return { value: 0, target: 1, label: '' };
+    if (!this.boss.spawned) {
+      const g = this.world.goal;
+      const dist = Math.hypot(this.player.pos.x - g.x, this.player.pos.z - g.z);
+      const left = Math.max(0, ROUND.bossForceAt - this.roundTime);
+      return { kind: 'altar', x: g.x, z: g.z, dist, label: `보스 제단으로 이동 · ${Math.round(dist)}m`, sub: `${Math.ceil(left)}초 뒤 보스가 직접 옵니다`, progress: 1 - dist / this.cfg.travel };
+    }
+    return { kind: 'done', label: '보스 처치!', progress: 1 };
   }
 
-  _checkMission() {
-    if (this.benchmark) return;
-    const m = this.missionProgress();
-    if (m.value >= m.target) {
-      this.state = 'clear';
-      this.audio.stopBgm();
-      this.audio.play('levelup', { volume: 1, rate: 0.8 });
-      this.emit('clear', this.summary(true));
-      this.emit('state', this.state);
-    }
+  _roundClear() {
+    const r = this.round;
+    const t = this.bossKillTime ?? this.roundTime;
+    const bossPts = SCORE.bossPerRound * r;
+    const fast = Math.max(0, Math.round((SCORE.fastClear - t) * SCORE.fastPerSec * r));
+    const noHit = this.roundHits === 0 ? SCORE.noHitBonus * r : 0;
+    this.score += bossPts + fast + noHit;
+    this.roundLog.push({ round: r, time: t, bossAt: this.bossSpawnTime, score: this.score });
+    this.state = 'roundclear';
+    this.audio.play('levelup', { volume: 1, rate: 0.8 });
+    this.emit('roundclear', { round: r, time: t, bossPts, fast, noHit, hits: this.roundHits, score: this.score, next: roundConfig(r + 1) });
+    this.emit('state', this.state);
   }
 
-  summary(cleared) {
+  /** 라운드 클리어 화면에서 다음 라운드로 */
+  nextRound() {
+    if (this.state !== 'roundclear') return;
+    // 남은 젬은 경험치로 정산
+    for (let i = 0; i < this.pickups.cap; i++) {
+      if (this.pickups.alive[i] && this.pickups.kind[i] <= KIND.GEM3) this._collect(this.pickups.kind[i], this.pickups.value[i]);
+    }
+    this.pickups.reset();
+    this.player.heal(this.player.maxHp * ROUND.clearHeal);
+    this._enterRound(this.round + 1);
+    this.state = 'playing';
+    this.emit('state', this.state);
+    this.emit('toast', `ROUND ${this.round} 시작 — 화살표를 따라 보스 제단으로!`);
+  }
+
+  summary() {
     return {
-      cleared,
-      mission: this.mission,
+      round: this.round,            // 최고 도달 라운드 (순위 1순위)
+      cleared: this.round - 1,      // 클리어한 라운드 수
+      score: this.score,            // 순위 2순위
+      roundLog: this.roundLog.slice(),
       time: this.time,
       kills: this.kills,
       level: this.level,
@@ -435,6 +537,7 @@ export class Game {
     this.enemies.render(t);
     this.bolts.render();
     this.bossBullets.render();
+    this.enemyBullets.render();
     this.pickups.render(performance.now() / 1000);
     this.weapons.render(t);
     this.boss.render(animDt);

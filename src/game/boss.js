@@ -1,4 +1,5 @@
-// 보스 (F-11) — 4분에 등장, 돌진·탄막 2패턴, 패턴 전 바닥 경고 표시
+// 보스 (F-11) — 라운드마다 제단에서 등장. 라운드가 오를수록 패턴이 늘고 빨라진다.
+// 모든 패턴은 바닥 경고 표시 후 발동한다.
 import * as THREE from 'three';
 import { BOSS } from '../config/balance.js';
 
@@ -79,20 +80,24 @@ export class Boss {
     this.current = null;
   }
 
-  spawn(px, pz) {
-    const a = Math.random() * Math.PI * 2;
-    this.pos = { x: px + Math.sin(a) * 16, z: pz + Math.cos(a) * 16 };
+  /** cfg: roundConfig(r).boss */
+  spawn(x, z, cfg) {
+    this.cfg = cfg;
+    this.pos = { x, z };
     this.game.world.resolve(this.pos, BOSS.radius);
-    this.hp = this.maxHp = BOSS.hp;
+    this.hp = this.maxHp = cfg.hp;
     this.radius = BOSS.radius;
     this.state = 'chase';
-    this.timer = 2.5;
-    this.nextPattern = 'charge';
+    this.timer = 1.5;
+    this.patternIdx = 0;
     this.facing = 0;
     this.flash = 0;
     this.active = true;
+    this.dead = false;
     this.spawned = true;
     this.root.visible = true;
+    this.mixer.stopAllAction();
+    this.current = null;
     this._play('run');
   }
 
@@ -102,6 +107,11 @@ export class Boss {
     next.reset().play();
     if (this.current) this.actions[this.current].crossFadeTo(next, 0.2, false);
     this.current = name;
+  }
+
+  _aim(x, z) {
+    this.dir = { x, z };
+    this.facing = Math.atan2(x, z);
   }
 
   overlaps(x, z, r) {
@@ -144,18 +154,19 @@ export class Boss {
     const dz = p.pos.z - this.pos.z;
     const d = Math.hypot(dx, dz) || 1;
 
+    const cfg = this.cfg;
     switch (this.state) {
       case 'chase': {
         this.facing = Math.atan2(dx, dz);
-        this.pos.x += (dx / d) * BOSS.speed * dt;
-        this.pos.z += (dz / d) * BOSS.speed * dt;
+        this.pos.x += (dx / d) * cfg.speed * dt;
+        this.pos.z += (dz / d) * cfg.speed * dt;
         this._play('run');
         if (this.timer <= 0) {
-          this.state = this.nextPattern === 'charge' ? 'teleCharge' : 'teleBarrage';
-          this.nextPattern = this.nextPattern === 'charge' ? 'barrage' : 'charge';
-          this.timer = BOSS.telegraph;
-          this.dir = { x: dx / d, z: dz / d };
-          this.facing = Math.atan2(dx, dz);
+          this.pattern = cfg.patterns[this.patternIdx++ % cfg.patterns.length];
+          this.charges = this.pattern === 'double' ? 2 : 1;
+          this._aim(dx / d, dz / d);
+          this.state = this.pattern === 'charge' || this.pattern === 'double' ? 'teleCharge' : 'teleCircle';
+          this.timer = cfg.telegraph;
           this._play('idle');
           g.audio.play('ui', { volume: 0.7, rate: 0.6 });
         }
@@ -180,21 +191,30 @@ export class Boss {
         this.pos.x += this.dir.x * BOSS.chargeSpeed * dt;
         this.pos.z += this.dir.z * BOSS.chargeSpeed * dt;
         if (this.timer <= 0) {
-          this.state = 'chase';
-          this.timer = 3;
           g.shake(0.35);
+          if (--this.charges > 0) {
+            // 두 번째 돌진: 플레이어를 다시 조준, 경고는 조금 짧게
+            this._aim(dx / d, dz / d);
+            this.state = 'teleCharge';
+            this.timer = cfg.telegraph * 0.75;
+            this._play('idle');
+          } else {
+            this.state = 'chase';
+            this.timer = cfg.rest;
+          }
         }
         break;
       }
-      case 'teleBarrage': {
+      case 'teleCircle': {
+        // 탄막·소환·나선 공통 원형 경고
         this.circle.visible = true;
         this.circle.position.set(this.pos.x, 0.06, this.pos.z);
-        const k = 1 - this.timer / BOSS.telegraph;
+        const k = 1 - this.timer / cfg.telegraph;
         this.circle.scale.setScalar(2 + k * 8);
         this.teleMat.opacity = 0.35 + 0.25 * Math.sin(this.timer * 20);
         if (this.timer <= 0) {
           this.circle.visible = false;
-          this.state = 'barrage';
+          this.state = this.pattern;
           this.wave = 0;
           this.timer = 0;
           this._play('punch');
@@ -203,7 +223,7 @@ export class Boss {
       }
       case 'barrage': {
         if (this.timer <= 0) {
-          const n = 16;
+          const n = cfg.bullets;
           const off = this.wave * (Math.PI / n);
           for (let k = 0; k < n; k++) {
             const a = off + (k / n) * Math.PI * 2;
@@ -212,18 +232,43 @@ export class Boss {
           g.audio.play('boom', { volume: 0.5, rate: 0.7 });
           this.wave++;
           this.timer = 0.45;
-          if (this.wave >= 3) {
+          if (this.wave >= cfg.barrageWaves) {
             this.state = 'chase';
-            this.timer = 3;
+            this.timer = cfg.rest;
           }
         }
+        break;
+      }
+      case 'spiral': {
+        // 회전하는 4갈래 탄 줄기 (2.4초) — 돌면서 빈틈으로 피해야 한다
+        if (this.timer <= 0) {
+          const base = this.wave * 0.22;
+          for (let k = 0; k < 4; k++) {
+            const a = base + (k / 4) * Math.PI * 2;
+            g.bossBullets.fire(this.pos.x, this.pos.z, Math.sin(a), Math.cos(a), 7.5, BOSS.bulletDamage, 3.4);
+          }
+          this.wave++;
+          this.timer = 0.12;
+          if (this.wave >= 20) {
+            this.state = 'chase';
+            this.timer = cfg.rest;
+          }
+        }
+        break;
+      }
+      case 'summon': {
+        // 주변에 졸개 소환 — 보스만 노리면 포위당한다
+        g.summonRing(this.pos.x, this.pos.z, 8);
+        g.audio.play('levelup', { volume: 0.5, rate: 0.5 });
+        this.state = 'chase';
+        this.timer = cfg.rest;
         break;
       }
     }
     g.world.resolve(this.pos, this.radius);
 
     // 접촉 피해
-    if (d < this.radius + p.radius + 0.1) g.damagePlayer(BOSS.contactDamage);
+    if (d < this.radius + p.radius + 0.1) g.damagePlayer(BOSS.contactDamage, 'boss');
   }
 
   render(dt) {

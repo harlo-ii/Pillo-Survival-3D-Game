@@ -62,7 +62,7 @@ export class DebugPanel {
   runBenchmark(seconds = 10) {
     const g = this.game;
     if (this.bench) return;
-    if (g.state !== 'playing') g.start('survive');
+    if (g.state !== 'playing') g.start();
     g.benchmark = { count: 300, mixT: 300 };
     g.invincible = true;
     this.bench = { samples: [], end: performance.now() + seconds * 1000, warm: performance.now() + 1500 };

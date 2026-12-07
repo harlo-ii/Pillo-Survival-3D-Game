@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { ENEMIES, MAX_ENEMIES, WORLD } from '../config/balance.js';
 import { SpatialGrid } from './grid.js';
 
-export const TYPES = ['grunt', 'bat', 'brute'];
+export const TYPES = ['grunt', 'bat', 'brute', 'spitter'];
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _p = new THREE.Vector3();
@@ -33,6 +33,8 @@ export class Enemies {
     this.type = new Uint8Array(N);
     this.alive = new Uint8Array(N);
     this.facing = new Float32Array(N);
+    this.cd = new Float32Array(N);   // 원거리 발사·돌진 타이머
+    this.st = new Uint8Array(N);     // 0 보통, 1 돌진 예고, 2 돌진 중
     this.free = [];
     for (let i = N - 1; i >= 0; i--) this.free.push(i);
     this.ids = new Int32Array(N); // 살아있는 인덱스 목록 (매 스텝 재구성)
@@ -42,7 +44,7 @@ export class Enemies {
 
     this.scene = scene;
     this.palette = palette;
-    this.geo = { grunt: assets.baked.grunt, bat: assets.baked.bat, brute: assets.baked.grunt };
+    this.geo = { grunt: assets.baked.grunt, bat: assets.baked.bat, brute: assets.baked.grunt, spitter: assets.baked.bat };
 
     if (optimized) {
       this.meshes = {};
@@ -73,7 +75,7 @@ export class Enemies {
     if (this.optimized) for (const t of TYPES) this.meshes[t].count = 0;
   }
 
-  spawn(typeName, x, z, hpScale) {
+  spawn(typeName, x, z, hpScale, speedScale = 1) {
     if (!this.free.length) return -1;
     const i = this.free.pop();
     const def = ENEMIES[typeName];
@@ -83,7 +85,9 @@ export class Enemies {
     this.kx[i] = this.kz[i] = 0;
     this.hp[i] = this.maxHp[i] = def.hp * hpScale;
     this.r[i] = def.radius;
-    this.speed[i] = def.speed * (0.9 + Math.random() * 0.2);
+    this.speed[i] = def.speed * speedScale * (0.9 + Math.random() * 0.2);
+    this.cd[i] = 1 + Math.random() * (def.fireEvery || 3);
+    this.st[i] = 0;
     this.dmg[i] = def.damage;
     this.flash[i] = 0;
     this.orbHit[i] = 0;
@@ -144,7 +148,8 @@ export class Enemies {
     return best;
   }
 
-  update(dt, t, player, world, onTouch) {
+  /** opts: { onShoot(i, dx, dz), bruteDash } */
+  update(dt, t, player, world, onTouch, opts = {}) {
     this.rebuild();
     const px = player.pos.x;
     const pz = player.pos.z;
@@ -157,13 +162,39 @@ export class Enemies {
       const d = Math.hypot(dx, dz) || 1;
       dx /= d; dz /= d;
       let sp = this.speed[i];
-      if (this.type[i] === 1) {
+      const ty = this.type[i];
+      if (ty === 3) {
+        // 원거리형: 사거리 근처에서 멈추고 옆으로 돌며 쏜다
+        const keep = ENEMIES.spitter.keep;
+        const side = Math.sin(t * 0.8 + this.phase[i]) > 0 ? 1 : -1;
+        const toward = d > keep + 1.5 ? 1 : d < keep - 1.5 ? -0.8 : 0;
+        const ox = -dz * side * 0.7, oz = dx * side * 0.7;
+        dx = dx * toward + ox; dz = dz * toward + oz;
+        this.cd[i] -= dt;
+        if (this.cd[i] <= 0 && d < keep + 6 && opts.onShoot) {
+          this.cd[i] = ENEMIES.spitter.fireEvery;
+          opts.onShoot(i, (px - this.x[i]) / d, (pz - this.z[i]) / d);
+        }
+      } else if (ty === 2 && opts.bruteDash) {
+        // 브루트 돌진: 0.7초 예고(노랗게 깜빡) → 0.45초 3배속
+        this.cd[i] -= dt;
+        if (this.st[i] === 0 && this.cd[i] <= 0 && d < 12) { this.st[i] = 1; this.cd[i] = 0.7; }
+        else if (this.st[i] === 1) {
+          sp = 0;
+          if (this.cd[i] <= 0) { this.st[i] = 2; this.cd[i] = 0.45; this.facing[i] = Math.atan2(dx, dz); }
+        } else if (this.st[i] === 2) {
+          sp *= 3.4;
+          if (this.cd[i] <= 0) { this.st[i] = 0; this.cd[i] = 3.5 + Math.random() * 2; }
+        }
+      }
+      if (ty === 1) {
         // 박쥐: 옆으로 흔들리며 접근
         const w = Math.sin(t * 3 + this.phase[i]) * 0.6;
         const ox = -dz * w; const oz = dx * w;
         dx += ox; dz += oz;
       }
-      this.facing[i] = Math.atan2(dx, dz);
+      if (this.st[i] !== 2) this.facing[i] = Math.atan2(dx, dz);
+      else { dx = Math.sin(this.facing[i]); dz = Math.cos(this.facing[i]); }
       let vx = dx * sp + this.kx[i];
       let vz = dz * sp + this.kz[i];
       this.kx[i] *= 0.86; this.kz[i] *= 0.86;
@@ -206,10 +237,10 @@ export class Enemies {
 
   render(t) {
     const p = this.palette;
-    const tints = [p.grunt, p.bat, p.brute];
+    const tints = [p.grunt, p.bat, p.brute, p.spitter];
     if (this.optimized) {
-      const counters = [0, 0, 0];
-      const meshes = [this.meshes.grunt, this.meshes.bat, this.meshes.brute];
+      const counters = [0, 0, 0, 0];
+      const meshes = [this.meshes.grunt, this.meshes.bat, this.meshes.brute, this.meshes.spitter];
       for (let k = 0; k < this.count; k++) {
         const i = this.ids[k];
         const ty = this.type[i];
@@ -218,10 +249,11 @@ export class Enemies {
         const slot = counters[ty]++;
         mesh.setMatrixAt(slot, _m);
         if (this.flash[i] > 0) _c.setRGB(3, 3, 3);
+        else if (this.st[i] === 1 && Math.floor(t * 16) % 2 === 0) _c.setRGB(3, 2.6, 0.4); // 돌진 예고
         else _c.set(tints[ty]);
         mesh.setColorAt(slot, _c);
       }
-      for (let ty = 0; ty < 3; ty++) {
+      for (let ty = 0; ty < 4; ty++) {
         meshes[ty].count = counters[ty];
         meshes[ty].instanceMatrix.needsUpdate = true;
         meshes[ty].instanceColor.needsUpdate = true;
@@ -242,7 +274,7 @@ export class Enemies {
     const def = ENEMIES[TYPES[ty]];
     const ph = this.phase[i];
     let sc = def.scale;
-    const y = ty === 1 ? 0.7 + Math.sin(t * 6 + ph) * 0.18 : Math.abs(Math.sin(t * 9 + ph)) * 0.12;
+    const y = ty === 1 ? 0.7 + Math.sin(t * 6 + ph) * 0.18 : ty === 3 ? 1.1 + Math.sin(t * 3 + ph) * 0.2 : Math.abs(Math.sin(t * 9 + ph)) * 0.12;
     if (this.flash[i] > 0) sc *= 1.12;
     _p.set(this.x[i], y, this.z[i]);
     _q.setFromAxisAngle(UP, this.facing[i]);
@@ -251,6 +283,6 @@ export class Enemies {
   }
 
   drawCalls() {
-    return this.optimized ? 3 : this.count;
+    return this.optimized ? 4 : this.count;
   }
 }

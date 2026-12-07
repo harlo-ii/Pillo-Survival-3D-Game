@@ -16,31 +16,70 @@ export const PLAYER = {
   pickupRange: 2.6,
 };
 
-// 적 3종 — hp/speed/damage/xp는 시간에 따라 scaleAt()로 배수 적용
+// 적 4종 — hp는 라운드·라운드 내 경과 시간에 따라 hpScale()로 배수 적용
 export const ENEMIES = {
-  grunt: { hp: 10, speed: 2.7, damage: 8, radius: 0.42, xp: 1, scale: 1.45, weight: 1.0 },
-  bat:   { hp: 6,  speed: 4.3, damage: 5, radius: 0.38, xp: 1, scale: 1.25, weight: 0.0, fly: true },
-  brute: { hp: 42, speed: 1.8, damage: 16, radius: 0.7, xp: 4, scale: 2.3, weight: 0.0 },
+  grunt:   { hp: 10, speed: 2.7, damage: 8,  radius: 0.42, xp: 1, scale: 1.45 },
+  bat:     { hp: 6,  speed: 4.3, damage: 5,  radius: 0.38, xp: 1, scale: 1.25, fly: true },
+  brute:   { hp: 42, speed: 1.8, damage: 16, radius: 0.7,  xp: 4, scale: 2.3 },
+  // 원거리형: 일정 거리를 유지하며 느린 탄을 쏜다 (2라운드부터)
+  spitter: { hp: 18, speed: 2.4, damage: 6,  radius: 0.5,  xp: 2, scale: 1.75, fly: true, keep: 8.5, fireEvery: 3.2, bulletSpeed: 7, bulletDamage: 6 },
 };
 
 export const MAX_ENEMIES = 420;
 
-// 시간(초) → 동시에 살아있어야 할 적 수. 300초에 300마리.
-export function targetEnemyCount(t) {
-  const k = Math.min(t / 300, 1);
-  return Math.round(18 + 282 * Math.pow(k, 1.25)) + (t > 300 ? Math.floor((t - 300) * 0.5) : 0);
+// ───────────────────────── 라운드 (검토 의견 1~4) ─────────────────────────
+// 라운드 = 보스 제단까지 이동 → 보스 처치. 목표 플레이 시간 2~3분.
+export const ROUND = {
+  bossForceAt: 90,       // 이 시간(초) 안에 제단에 못 가면 보스가 플레이어에게 온다
+  altarRadius: 4,        // 제단에 이만큼 가까워지면 보스 등장
+  clearHeal: 0.35,       // 라운드 클리어 시 최대 체력 대비 회복량
+};
+
+/** 라운드별 맵·적·보스 설정. r은 1부터. */
+export function roundConfig(r) {
+  const k = r - 1;
+  return {
+    travel: Math.min(42 + k * 5, 62),              // 시작점 ↔ 보스 제단 거리
+    obstacles: Math.min(28 + k * 8, 72),
+    hazards: Math.min(3 + k * 2, 13),
+    barriers: Math.min(k, 3),                      // 경로를 가로막는 기둥 벽 (틈으로 우회)
+    enemyBase: 16 + k * 10,                        // 라운드 시작 시 동시 적 수
+    enemyGrow: 1.0 + k * 0.3,                     // 초당 증가량
+    enemyCap: Math.min(140 + k * 50, 320),
+    hpScale: 1 + k * 0.35,
+    speedScale: Math.min(1 + k * 0.05, 1.3),
+    mix: {
+      bat: Math.min(0.12 + k * 0.07, 0.35),
+      brute: k >= 1 ? Math.min(0.06 + (k - 1) * 0.04, 0.2) : 0,
+      spitter: k >= 1 ? Math.min(0.08 + (k - 1) * 0.05, 0.22) : 0,
+    },
+    bruteDash: k >= 2,                             // 3라운드부터 브루트가 예고 후 돌진
+    boss: {
+      hp: Math.round(1200 * (1 + k * 1.25)),
+      speed: Math.min(2.4 + k * 0.25, 3.6),
+      telegraph: Math.max(0.7, 1.1 - k * 0.1),
+      // 라운드가 오를수록 패턴이 늘어난다
+      patterns: k === 0 ? ['charge', 'barrage'] : k === 1 ? ['charge', 'barrage', 'summon'] : ['double', 'barrage', 'summon', 'spiral'],
+      barrageWaves: Math.min(2 + k, 5),
+      bullets: Math.min(14 + k * 2, 24),
+      rest: Math.max(1.6, 3 - k * 0.35),           // 패턴 사이 추격 시간
+    },
+  };
 }
 
-// 시간대별 적 구성 비율
-export function enemyMix(t) {
-  const bat = Math.min(0.35, Math.max(0, (t - 40) / 300));
-  const brute = Math.min(0.18, Math.max(0, (t - 100) / 900));
-  return { grunt: 1 - bat - brute, bat, brute };
+export function hpScale(r, tRound) {
+  return roundConfig(r).hpScale * (1 + tRound / 200);
 }
 
-export function hpScaleAt(t) {
-  return 1 + t / 120; // 5분에 HP 3.5배
-}
+// ───────────────────────── 점수 (검토 의견 5·6) ─────────────────────────
+// 순위: 최고 도달 라운드 우선, 같은 라운드면 점수순
+export const SCORE = {
+  kill: { grunt: 10, bat: 10, brute: 40, spitter: 25 },
+  bossPerRound: 1000,    // 보스 처치: 1000 × 라운드
+  fastClear: 150,        // 이 시간(초)보다 빨리 깨면
+  fastPerSec: 10,        //   남은 1초당 10점 × 라운드
+  noHitBonus: 300,       // 라운드 동안 피격 0회면 300 × 라운드
+};
 
 // 레벨 L → L+1에 필요한 경험치
 export function xpToNext(level) {
@@ -50,14 +89,10 @@ export function xpToNext(level) {
 export const DROPS = { heal: 0.012, magnet: 0.004, healAmount: 30 };
 
 export const BOSS = {
-  spawnAt: 240,        // 4:00
-  hp: 2300,
-  speed: 2.4,
   radius: 1.5,
   contactDamage: 18,
   chargeSpeed: 22,
   bulletDamage: 10,
-  telegraph: 1.1,      // 바닥 경고 표시 시간
 };
 
 // 무기 3종 × 3레벨
@@ -98,10 +133,4 @@ export const PASSIVES = {
   swift:  { name: '이동 속도', icon: '👟', desc: '이동 속도 +8%', max: 5 },
   vital:  { name: '최대 체력', icon: '❤', desc: '최대 HP +20, 즉시 20 회복', max: 5 },
   reach:  { name: '획득 범위', icon: '🧲', desc: '젬 획득 범위 +25%', max: 5 },
-};
-
-export const MISSIONS = {
-  survive: { id: 'survive', name: '스테이지 1 · 생존', goal: '5분 동안 살아남기', target: 300 },
-  collect: { id: 'collect', name: '스테이지 2 · 수집', goal: '경험치 젬 100개 모으기', target: 100 },
-  boss:    { id: 'boss',    name: '스테이지 3 · 보스', goal: '4분에 나타나는 보스 처치', target: 1 },
 };

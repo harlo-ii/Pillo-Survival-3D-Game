@@ -3,3 +3,4 @@ dist
 .DS_Store
 dist-artifact
 src/embedded-assets.js
+.env*.local

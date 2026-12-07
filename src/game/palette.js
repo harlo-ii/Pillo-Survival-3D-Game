@@ -15,6 +15,9 @@ export const PALETTES = {
     orb: 0x7ad7ff,
     nova: 0xffb347,
     bossBullet: 0xff5577,
+    spitter: 0xffa24a,
+    enemyBullet: 0xff8a3d,
+    objective: 0xffc94a,
     chart: ['#4e79a7', '#f28e2b', '#59a14f'],
   },
   colorblind: {
@@ -32,6 +35,9 @@ export const PALETTES = {
     orb: 0x56b4e9,
     nova: 0xf0e442,
     bossBullet: 0xf0e442,
+    spitter: 0xd55e00,
+    enemyBullet: 0xd55e00,
+    objective: 0xffffff,
     chart: ['#0072b2', '#e69f00', '#cc79a7'],
   },
 };

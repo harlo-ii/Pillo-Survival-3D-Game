@@ -1,6 +1,6 @@
-// 맵: 바닥, 조명, 장애물(F-07), 위험 지대(F-07)
+// 맵: 바닥, 조명, 장애물(F-07), 위험 지대(F-07), 라운드별 배치와 보스 제단(검토 의견 4)
 import * as THREE from 'three';
-import { WORLD } from '../config/balance.js';
+import { WORLD, roundConfig } from '../config/balance.js';
 import { StaticGrid } from './grid.js';
 
 export function mulberry32(seed) {
@@ -107,79 +107,166 @@ export class World {
       this.group.add(wall);
     }
 
-    this._buildObstacles(assets);
-    this._buildHazards(palette);
+    this.assets = assets;
+    this.hazardTex = hazardTexture();
+    this.hazardMat = new THREE.MeshBasicMaterial({
+      color: palette.hazard, map: this.hazardTex, transparent: true, opacity: 0.55, depthWrite: false,
+    });
+    this.hazardRingMat = new THREE.MeshBasicMaterial({ color: palette.hazard, transparent: true, opacity: 0.9 });
+    this.layoutGroup = new THREE.Group();
+    this.group.add(this.layoutGroup);
+    this._buildAltar(palette);
+    this.layout(1);
   }
 
-  _buildObstacles(assets) {
-    const rnd = mulberry32(20261026);
-    const per = {};
+  /**
+   * 라운드 배치: 시작점과 보스 제단을 맵 반대편에 두고, 장애물·위험 지대·경로 차단벽을 새로 깐다.
+   * 같은 라운드 번호 + 판 번호(seed)면 같은 맵이 나온다.
+   */
+  layout(round, seed = 1) {
+    const cfg = roundConfig(round);
+    const rnd = mulberry32(round * 7919 + seed * 104729);
+    // 기존 배치 정리
+    for (const o of [...this.layoutGroup.children]) {
+      this.layoutGroup.remove(o);
+      if (o.isInstancedMesh) o.dispose();
+      else o.geometry?.dispose();
+    }
+    this.obstacles = [];
+    this.hazards = [];
+    this.grid = new StaticGrid(WORLD.half, 4);
+
+    // 시작점 ↔ 제단: 맵 중심을 지나는 직선의 양 끝
+    const ang = rnd() * Math.PI * 2;
+    const half = cfg.travel / 2;
+    this.start = { x: Math.cos(ang) * half, z: Math.sin(ang) * half };
+    this.goal = { x: -this.start.x, z: -this.start.z };
+    const dir = { x: (this.goal.x - this.start.x) / cfg.travel, z: (this.goal.z - this.start.z) / cfg.travel };
+    const nrm = { x: -dir.z, z: dir.x };
+    const clearOf = (x, z, pad) =>
+      Math.hypot(x - this.start.x, z - this.start.z) > 7 + pad && Math.hypot(x - this.goal.x, z - this.goal.z) > 9 + pad;
+
+    const place = (t, x, z, rot) => {
+      const o = { x, z, r: t.r, type: t.key, rot, height: t.height };
+      this.grid.insert(this.obstacles.length, x, z, t.r + 1.5);
+      this.obstacles.push(o);
+    };
+
+    // 1) 경로 차단벽: 경로를 가로지르는 기둥 줄, 틈 하나로만 통과 (2라운드부터)
+    for (let b = 0; b < cfg.barriers; b++) {
+      const along = cfg.travel * ((b + 1) / (cfg.barriers + 1)) - half;
+      const cx = dir.x * along, cz = dir.z * along;
+      const gap = (rnd() * 2 - 1) * 6;
+      for (let s = -16; s <= 16; s += 2.2) {
+        if (Math.abs(s - gap) < 3.2) continue; // 통과용 틈 (폭 약 5)
+        const x = cx + nrm.x * s, z = cz + nrm.z * s;
+        if (Math.abs(x) > WORLD.half - 3 || Math.abs(z) > WORLD.half - 3) continue;
+        place(OBSTACLE_TYPES[0], x, z, rnd() * Math.PI * 2);
+      }
+    }
+
+    // 2) 흩어진 장애물
     let tries = 0;
-    while (this.obstacles.length < WORLD.obstacleCount && tries++ < 4000) {
+    let scattered = 0;
+    while (scattered < cfg.obstacles && tries++ < 5000) {
       const t = OBSTACLE_TYPES[Math.floor(rnd() * OBSTACLE_TYPES.length)];
       const x = (rnd() * 2 - 1) * (WORLD.half - 4);
       const z = (rnd() * 2 - 1) * (WORLD.half - 4);
-      if (Math.hypot(x, z) < 8) continue; // 시작 지점은 비워둔다
-      if (this.obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + t.r + 3.5)) continue;
-      const o = { x, z, r: t.r, type: t.key, rot: rnd() * Math.PI * 2, height: t.height };
-      this.grid.insert(this.obstacles.length, x, z, t.r + 1.5);
-      this.obstacles.push(o);
-      (per[t.key] ||= []).push(o);
+      if (!clearOf(x, z, t.r)) continue;
+      if (this.obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + t.r + 3.2)) continue;
+      place(t, x, z, rnd() * Math.PI * 2);
+      scattered++;
     }
+
+    // 장애물 메시 (종류별 InstancedMesh 1개)
+    const per = {};
+    for (const o of this.obstacles) (per[o.type] ||= []).push(o);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
+    const UP = new THREE.Vector3(0, 1, 0);
     for (const t of OBSTACLE_TYPES) {
       const list = per[t.key] || [];
       if (!list.length) continue;
-      const { geometry, map } = assets.baked[t.key];
-      const mat = new THREE.MeshLambertMaterial({ map, vertexColors: true });
-      const mesh = new THREE.InstancedMesh(geometry, mat, list.length);
+      const { geometry, map } = this.assets.baked[t.key];
+      const mesh = new THREE.InstancedMesh(geometry, new THREE.MeshLambertMaterial({ map, vertexColors: true }), list.length);
       list.forEach((o, i) => {
-        q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), o.rot);
+        q.setFromAxisAngle(UP, o.rot);
         m.compose(new THREE.Vector3(o.x, 0, o.z), q, new THREE.Vector3(t.height, t.height, t.height));
         mesh.setMatrixAt(i, m);
       });
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      this.group.add(mesh);
+      this.layoutGroup.add(mesh);
     }
-  }
 
-  _buildHazards(palette) {
-    const rnd = mulberry32(1122);
-    this.hazardTex = hazardTexture();
-    this.hazardMat = new THREE.MeshBasicMaterial({
-      color: palette.hazard, map: this.hazardTex, transparent: true, opacity: 0.55, depthWrite: false,
-    });
-    const ringMat = new THREE.MeshBasicMaterial({ color: palette.hazard, transparent: true, opacity: 0.9 });
-    this.hazardRingMat = ringMat;
-    let tries = 0;
-    while (this.hazards.length < WORLD.hazardCount && tries++ < 2000) {
-      const r = 2.6 + rnd() * 1.8;
-      const x = (rnd() * 2 - 1) * (WORLD.half - 8);
-      const z = (rnd() * 2 - 1) * (WORLD.half - 8);
-      if (Math.hypot(x, z) < 12) continue;
+    // 3) 위험 지대: 절반은 경로 근처에 두어 피해 가는 판단을 요구
+    tries = 0;
+    while (this.hazards.length < cfg.hazards && tries++ < 3000) {
+      const r = 2.4 + rnd() * 1.8;
+      let x, z;
+      if (this.hazards.length % 2 === 0) {
+        const along = (rnd() * 0.7 + 0.15) * cfg.travel - half;
+        const side = (rnd() * 2 - 1) * 6;
+        x = dir.x * along + nrm.x * side;
+        z = dir.z * along + nrm.z * side;
+      } else {
+        x = (rnd() * 2 - 1) * (WORLD.half - 8);
+        z = (rnd() * 2 - 1) * (WORLD.half - 8);
+      }
+      if (!clearOf(x, z, r)) continue;
       if (this.obstacles.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + r + 1)) continue;
-      if (this.hazards.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + r + 6)) continue;
+      if (this.hazards.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + r + 4)) continue;
       this.hazards.push({ x, z, r });
       const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 40), this.hazardMat);
       disc.rotation.x = -Math.PI / 2;
       disc.position.set(x, 0.03, z);
-      const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.12, r, 48), ringMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(r - 0.12, r, 48), this.hazardRingMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(x, 0.04, z);
-      this.group.add(disc, ring);
+      this.layoutGroup.add(disc, ring);
     }
+
+    this.altar.position.set(this.goal.x, 0, this.goal.z);
+    this.setAltarActive(true);
+    return { start: this.start, goal: this.goal };
+  }
+
+  // 보스 제단: 멀리서도 보이는 빛기둥 + 바닥 링
+  _buildAltar(palette) {
+    this.altar = new THREE.Group();
+    const gold = palette.objective ?? 0xffc94a;
+    this.altarMat = new THREE.MeshBasicMaterial({ color: gold, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
+    this.beamMat = new THREE.MeshBasicMaterial({ color: gold, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(3.4, 4, 56), this.altarMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.05;
+    const inner = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.6, 6), this.altarMat);
+    inner.rotation.x = -Math.PI / 2;
+    inner.position.y = 0.05;
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.8, 40, 24, 1, true), this.beamMat);
+    beam.position.y = 20;
+    this.altarInner = inner;
+    this.altarBeam = beam;
+    this.altar.add(ring, inner, beam);
+    this.group.add(this.altar);
+  }
+
+  setAltarActive(on) {
+    this.altar.visible = on;
   }
 
   setPalette(palette) {
     this.hazardMat.color.set(palette.hazard);
     this.hazardRingMat.color.set(palette.hazard);
+    this.altarMat.color.set(palette.objective);
+    this.beamMat.color.set(palette.objective);
   }
 
   update(dt, t) {
     this.hazardTex.offset.x = (t * 0.25) % 1;
     this.hazardMat.opacity = 0.45 + Math.sin(t * 4) * 0.12;
+    this.altarInner.rotation.z = t * 1.5;
+    this.beamMat.opacity = 0.16 + Math.sin(t * 3) * 0.06;
   }
 
   /** 원(x,z,r)을 장애물·맵 경계 밖으로 밀어낸다. 반환: 보정 여부 */

@@ -1,0 +1,32 @@
+rules_version = '2';
+// 순위표용 users/{uid} 문서 규칙
+// - 누구나 읽기 가능 (순위표)
+// - 본인 문서만 생성·수정, 기록은 (라운드, 점수) 기준으로 나빠질 수 없음
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      allow read: if true;
+      allow create: if isOwner(uid) && validShape(request.resource.data);
+      allow update: if isOwner(uid) && validShape(request.resource.data) && notWorse();
+      allow delete: if false;
+    }
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function validShape(d) {
+      return d.nickname is string && d.nickname.size() >= 2 && d.nickname.size() <= 12
+        && d.bestRound is int && d.bestRound >= 0 && d.bestRound <= 999
+        && d.bestScore is int && d.bestScore >= 0 && d.bestScore <= 100000000
+        && d.plays is int && d.plays >= 0;
+    }
+
+    function notWorse() {
+      let n = request.resource.data;
+      let o = resource.data;
+      return n.bestRound > o.bestRound
+        || (n.bestRound == o.bestRound && n.bestScore >= o.bestScore);
+    }
+  }
+}

@@ -8,16 +8,22 @@ import { Game } from './game/game.js';
 import { UI, DEFAULT_SETTINGS } from './ui/ui.js';
 import { DebugPanel } from './ui/debug.js';
 import { setupJoystick } from './ui/joystick.js';
+import { Navigator } from './ui/navigator.js';
+import { createBackend } from './services/backend.js';
 
 async function boot() {
   const fill = document.getElementById('loading-fill');
-  const assets = await loadAssets((p) => (fill.style.width = `${Math.round(p * 100)}%`));
+  const [assets, backend] = await Promise.all([
+    loadAssets((p) => (fill.style.width = `${Math.round(p * 100)}%`)),
+    createBackend(),
+  ]);
   const optimized = !new URLSearchParams(location.search).has('naive');
   const input = new Input();
   const audio = new Audio();
   const settings = load('settings', DEFAULT_SETTINGS);
   const game = new Game({ canvas: document.getElementById('game'), assets, input, audio, settings, optimized });
-  const ui = new UI({ game, input, audio, onSettings: (s) => game.applySettings(s) });
+  const ui = new UI({ game, input, audio, backend, onSettings: (s) => game.applySettings(s) });
+  const nav = new Navigator(game);
   const debug = new DebugPanel(game, input);
   setupJoystick(input);
 
@@ -30,6 +36,7 @@ async function boot() {
     render: (frameDt) => {
       game.render(frameDt);
       ui.updateHud();
+      nav.update(frameDt);
       debug.frame(frameDt);
     },
   });
@@ -38,6 +45,7 @@ async function boot() {
   game.toMenu();
 
   window.__game = game; // 디버깅·자동 테스트용
+  window.__backend = backend;
   window.__debug = debug;
 }
 

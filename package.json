@@ -12,6 +12,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "firebase": "^13.4.0",
     "three": "^0.187.0"
   },
   "devDependencies": {

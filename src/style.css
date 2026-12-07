@@ -175,3 +175,86 @@ button.small { padding: 6px 10px; font-size: 12px; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* ───────── 라운드 HUD · 미니맵 · 방향 안내 (검토 의견 1·4) ───────── */
+:root { --goal: #ffc94a; }
+body.cb { --goal: #ffffff; }
+.hud-stats { display: flex; gap: 8px; }
+.mission-name { font-size: 13px; letter-spacing: 0.08em; }
+.mission-sub { font-size: 11px; color: var(--muted); margin-top: 2px; min-height: 1em; }
+.minimap-wrap { position: absolute; right: 16px; bottom: 16px; display: grid; gap: 4px; justify-items: end; }
+#minimap { width: 180px; height: 180px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4); }
+.minimap-legend { display: flex; gap: 10px; font-size: 11px; color: var(--muted); background: rgba(0, 0, 0, 0.5); padding: 2px 8px; border-radius: 4px; }
+.minimap-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
+.dot.me { background: #fff; }
+.dot.goal { background: var(--goal); }
+.dot.foe { background: var(--hp); border-radius: 1px; }
+.nav { position: absolute; left: 0; top: 0; display: grid; justify-items: center; gap: 2px; pointer-events: none; will-change: transform; margin: -22px 0 0 -40px; width: 80px; }
+.nav-arrow { width: 0; height: 0; border-left: 16px solid transparent; border-right: 16px solid transparent; border-bottom: 26px solid var(--goal); transform: rotate(var(--rot, 0deg)); filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.7)); animation: navpulse 0.9s ease-in-out infinite alternate; }
+.nav.boss .nav-arrow { border-bottom-color: var(--danger); }
+#nav-label { font-size: 12px; font-weight: 800; background: rgba(0, 0, 0, 0.65); padding: 1px 7px; border-radius: 4px; white-space: nowrap; }
+.nav.inside #nav-label { order: -1; }
+@keyframes navpulse { from { opacity: 0.75; } to { opacity: 1; } }
+
+/* ───────── 시작 화면: 내 기록 (검토 의견 5) ───────── */
+.logo span { display: block; margin: 6px 0 0; font-size: 0.42em; letter-spacing: 0.3em; }
+.start-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: stretch; }
+.account { background: #1c1e19; border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px; align-content: start; }
+.account-head { display: flex; justify-content: space-between; align-items: center; }
+.account-head .label { margin: 0; }
+.account .mode { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+.account .who { font-size: 18px; }
+.stat-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stat-row > div { background: #23261f; border-radius: 8px; padding: 10px; display: grid; gap: 2px; }
+.stat-row .v { font-size: 20px; font-weight: 900; color: var(--accent); }
+.stat-row .k { font-size: 11px; color: var(--muted); }
+.start-actions { display: grid; gap: 10px; align-content: start; }
+button.big { font-size: 20px; padding: 16px; }
+button.primary-outline { border-color: var(--accent); color: var(--accent); }
+.row.tight { margin-top: 0; }
+.muted { color: var(--muted); }
+.small-p { font-size: 13px; color: var(--text); line-height: 1.6; margin: 0; }
+.panel h3.label { margin-top: 18px; }
+.sw.goal { background: var(--goal); border-radius: 50%; box-shadow: 0 0 8px var(--goal); }
+
+/* 닉네임 */
+.nick-form input { width: 100%; font: inherit; font-size: 18px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: #1c1e19; color: var(--text); }
+.error { color: var(--hp); font-size: 13px; min-height: 1.2em; margin: 6px 0 0; }
+
+/* 순위표 (검토 의견 6) */
+.lb-me { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; background: #2c2f26; border: 1px solid var(--accent); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }
+.lb-me .lbl { font-size: 12px; color: var(--accent); font-weight: 800; }
+.lb-me b { font-size: 20px; }
+.lb-scroll { max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+table.lb { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+table.lb th { position: sticky; top: 0; background: #23261f; text-align: left; font-size: 12px; color: var(--muted); padding: 8px 12px; }
+table.lb td { padding: 8px 12px; border-top: 1px solid var(--line); }
+table.lb td.rk { width: 56px; font-weight: 900; }
+table.lb td.sc { text-align: right; }
+table.lb th:last-child { text-align: right; }
+table.lb tr.mine td { background: rgba(255, 201, 74, 0.12); color: var(--accent); font-weight: 800; }
+
+/* 점수 기준 · 라운드 정산 */
+.score-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.score-table td { padding: 6px 0; border-top: 1px solid var(--line); }
+.score-table td:first-child { color: var(--muted); width: 38%; }
+.score-table td:last-child { text-align: right; font-weight: 700; }
+#screen-help .score-table td:last-child { text-align: left; font-weight: 500; }
+.score-table tr.total td { font-size: 16px; color: var(--accent); font-weight: 900; }
+.eyebrow-s { margin: 0; font-size: 12px; font-weight: 900; letter-spacing: 0.2em; color: var(--accent); }
+.next-box { margin-top: 16px; background: #1c1e19; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 12px 14px; }
+.next-label { font-size: 11px; color: var(--muted); font-weight: 700; }
+.next-title { font-weight: 900; margin: 2px 0 6px; }
+.next-list { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); line-height: 1.6; }
+
+/* 결과: 이번 결과 vs 개인 최고 (검토 의견 5) */
+.result-best { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; min-height: 52px; }
+.best-col { flex: 1; min-width: 150px; background: #2c2f26; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; display: grid; }
+.best-col .k { font-size: 11px; color: var(--muted); }
+.best-col b { font-size: 17px; }
+
+@media (max-width: 720px) {
+  .start-grid { grid-template-columns: 1fr; }
+  #minimap { width: 120px; height: 120px; }
+  .minimap-legend { display: none; }
+}
