@@ -4,3 +4,4 @@ dist
 dist-artifact
 src/embedded-assets.js
 .env*.local
+firebase-debug.log
